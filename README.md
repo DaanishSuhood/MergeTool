@@ -2,7 +2,7 @@
 
 A Windows mail-merge application written in AutoHotkey v2. It drives Microsoft Word, Excel, and Outlook through COM automation to turn one Word template plus one Excel data source into personalised emails, individual files, or printed output.
 
-Everything runs from a single script, `MergeTool.ahk`, which is also compiled to a standalone `MergeTool.exe` (available from [Releases](https://github.com/DaanishSuhood/MergeTool/releases/latest)).
+Everything runs from a single script, `MergeTool.ahk`. The [latest release](https://github.com/DaanishSuhood/MergeTool/releases/latest) has an installer, `MergeTool-Setup-<version>.exe`, and a portable `MergeTool.exe`; neither needs an AutoHotkey install, and both update themselves from this repo's releases.
 
 ---
 
@@ -19,20 +19,66 @@ Everything runs from a single script, `MergeTool.ahk`, which is also compiled to
 
 ## Getting started
 
-- **Exe:** download `MergeTool.exe` from the [latest release](https://github.com/DaanishSuhood/MergeTool/releases/latest) and double-click it. No AutoHotkey install needed.
+- **Installer:** run `MergeTool-Setup-<version>.exe` from the [latest release](https://github.com/DaanishSuhood/MergeTool/releases/latest); see [Installing](#installing).
+- **Portable:** put `MergeTool.exe` from the same release in its own folder and double-click it. No AutoHotkey install needed.
 - **Script:** install AutoHotkey v2, then double-click `MergeTool.ahk` (or run `AutoHotkey.exe MergeTool.ahk`).
 
 The MergeTool window opens; settings from the previous session are restored automatically.
 
-### Rebuilding the exe
+---
 
-After editing the script, recompile with [Ahk2Exe](https://github.com/AutoHotkey/Ahk2Exe/releases) (right-click `MergeTool.ahk` → *Compile Script* once Ahk2Exe is installed, or from the command line):
+## Installing
 
-```
-Ahk2Exe.exe /in MergeTool.ahk /out MergeTool.exe /base "C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe"
-```
+1. Download `MergeTool-Setup-<version>.exe` from the
+   [latest release](https://github.com/DaanishSuhood/MergeTool/releases/latest).
+2. Run it. It installs for your user account only, to `%LOCALAPPDATA%\Programs\MergeTool`, so there is no
+   UAC prompt.
+3. Keep or untick **Create a Start menu shortcut** and **Create a desktop shortcut**; both are ticked by
+   default. On the last page, tick **Launch MergeTool** to start it right away.
 
-The icon (`MergeTool.ico`) and version info are set by the `;@Ahk2Exe-…` directives at the top of the script, so keep the `.ico` next to the script when compiling.
+**No install needed?** The release also has a portable `MergeTool.exe`. Put it in a folder of its own, since it saves `MergeTool_config.ini` beside itself.
+Or run `MergeTool.ahk` directly with AutoHotkey v2.
+
+To upgrade, let MergeTool do it (see [Updating MergeTool](#updating-mergetool)), or run a newer setup over the
+existing install; there's no need to uninstall first, and your saved preferences are kept.
+
+**Uninstalling:** go to **Settings → Apps → Installed apps → MergeTool → Uninstall**. This removes the
+program and both shortcuts, along with your saved preferences in `MergeTool_config.ini`. Your templates, data and merged files are never touched.
+
+> **"Windows protected your PC" warning:** MergeTool isn't code-signed, so SmartScreen may warn about
+> it. Click **More info → Run anyway** to continue. To check that your download is the genuine file,
+> compare it with the release's `SHA256SUMS.txt`: in PowerShell, run
+> `Get-FileHash .\MergeTool-Setup-<version>.exe` and check that the hash matches.
+
+---
+
+## Updating MergeTool
+
+Every time MergeTool starts, it asks the GitHub API for the
+[latest release](https://github.com/DaanishSuhood/MergeTool/releases/latest) (drafts and pre-releases
+are skipped). If that release is newer, it asks whether to update, and **Help → Check for updates**
+becomes **Help → Install MergeTool <version>**. It never asks in the middle of a merge, Load Fields or contact sheet; use the Help
+menu once it is done. **Help → Check for updates** runs the check by hand, and **Help → About** shows
+the version you have.
+
+Saying yes:
+
+1. MergeTool downloads the release file that matches how it was installed, plus `SHA256SUMS.txt`, and
+   checks the file's hash. A missing or mismatched checksum stops the update, and nothing is changed.
+2. Only then does MergeTool close and hand over to a helper, which:
+   - **Installed copy**: runs `MergeTool-Setup-<version>.exe /SILENT`. It upgrades in place, keeping the
+     folder and the shortcut choices.
+   - **Portable copy**: moves the old `MergeTool.exe` aside, copies the new one in, and deletes the old
+     one. If the copy fails, the old exe is put back.
+3. The helper starts the new MergeTool. If anything failed, it starts the old copy again and shows the
+   error.
+
+A copy counts as installed when the installer's uninstall entry points at the folder it is running
+from; anything else is treated as portable. Running `MergeTool.ahk` as a script only offers to open the
+release page, since a script has no exe to swap (`git pull` updates a checkout). The helpers and the
+log of the last update are written to `%TEMP%` as `MergeTool-update-check.*` and `MergeTool-self-update.*`.
+
+1.0.0 has no updater, so a 1.0.0 copy has to be replaced by hand once.
 
 ---
 
@@ -150,9 +196,41 @@ Every merge closes documents and quits its application in a `finally` block, but
 
 ---
 
+## Building a release
+
+Needs [AutoHotkey v2](https://www.autohotkey.com/) (for Ahk2Exe) and
+[Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install --id JRSoftware.InnoSetup -e`). Then:
+
+```powershell
+.\publish.ps1                 # artifacts\publish\MergeTool.exe + artifacts\installer\MergeTool-Setup-<version>.exe
+.\publish.ps1 -SkipInstaller  # only the .exe
+```
+
+Either way it also writes `artifacts\SHA256SUMS.txt` to attach to the release. The installer is built
+from [`installer\MergeTool.iss`](installer/MergeTool.iss). The version comes from the `AppVersion := "x.y.z"`
+line at the top of `MergeTool.ahk`, so bump it there before a release. Ahk2Exe stamps the exe from that
+same line, and `publish.ps1` checks that the two agree. The icon is set by the `;@Ahk2Exe-…` lines,
+so keep `MergeTool.ico` beside the script.
+
+**The updater depends on the release layout**, so every release needs:
+
+| What | Why |
+| --- | --- |
+| Tag `v<version>`, matching `AppVersion` | Compared with the running version |
+| A published, non-pre-release release | `releases/latest` ignores drafts and pre-releases |
+| `MergeTool.exe` | What portable copies download |
+| `MergeTool-Setup-<version>.exe` | What installed copies download |
+| `SHA256SUMS.txt` listing both | An update whose file is not listed, or does not match, is refused |
+
+```powershell
+gh release create v1.1.0 artifacts\publish\MergeTool.exe artifacts\installer\MergeTool-Setup-1.1.0.exe artifacts\SHA256SUMS.txt
+```
+
+---
+
 ## Notes on the code
 
-`MergeTool.ahk` is organised in labelled sections: COM constants, GUI construction (one creation function per options panel plus show/hide/layout helpers), data-source access (`OpenDataSource`, `EnumerateFields`, `GetRecordCount`, `GetFieldValue`, `SetActiveRecord`), a Word session wrapper (`InitializeWordSession` / `CleanupWordSession`), one merge routine per type (`MergeToDocuments`, `MergeToEmailDirect`, `MergeToPrinter`), and preference persistence.
+`MergeTool.ahk` is organised in labelled sections: COM constants, GUI construction (one creation function per options panel plus show/hide/layout helpers), data-source access (`OpenDataSource`, `EnumerateFields`, `GetRecordCount`, `GetFieldValue`, `SetActiveRecord`), a Word session wrapper (`InitializeWordSession` / `CleanupWordSession`), one merge routine per type (`MergeToDocuments`, `MergeToEmailDirect`, `MergeToPrinter`), preference persistence, and the updater (`Updates`, the same in every AHK app with one; MergeTool's own hooks into it are `UpdBusyWith`, `UpdLock` and `UpdStatus`).
 
 `MergeToEmail` and `CreateOutlookDraft` implement a draft-creating variant of the email merge (messages saved to Drafts rather than sent). They are complete but not wired to the GUI, which calls `MergeToEmailDirect` instead.
 
