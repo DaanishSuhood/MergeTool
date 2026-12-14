@@ -38,6 +38,9 @@ repos.
 
 ## Decisions to keep
 
+- `MergeTool.exe` embeds the AutoHotkey interpreter (GPLv2). `THIRD-PARTY-NOTICES.txt` (the notice plus the
+  GPLv2 text) is in the repo root and the installer copies it beside `LICENSE.txt`. Keep both; the app's own
+  code stays MIT.
 - Data comes from the workbook's **first worksheet**, whatever it's named, with row 1 as headers. Opening it tries
   four ways in order: Word's own detection, ACE.OLEDB.16.0, ACE.OLEDB.12.0, then Jet 4.0 for `.xls`. The error
   lists each attempt.

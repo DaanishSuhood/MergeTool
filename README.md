@@ -239,3 +239,5 @@ gh release create v1.1.0 artifacts\publish\MergeTool.exe artifacts\installer\Mer
 ## License
 
 [MIT](LICENSE)
+
+The released exe contains the AutoHotkey v2 interpreter, which is under the GNU GPL v2. See [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
