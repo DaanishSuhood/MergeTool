@@ -223,7 +223,7 @@ so keep `MergeTool.ico` beside the script.
 | `SHA256SUMS.txt` listing both | An update whose file is not listed, or does not match, is refused |
 
 ```powershell
-gh release create v1.1.0 artifacts\publish\MergeTool.exe artifacts\installer\MergeTool-Setup-1.1.0.exe artifacts\SHA256SUMS.txt
+gh release create v1.1.0 artifacts\publish\MergeTool.exe artifacts\installer\MergeTool-Setup-1.1.0.exe artifacts\SHA256SUMS.txt THIRD-PARTY-NOTICES.txt
 ```
 
 ---
