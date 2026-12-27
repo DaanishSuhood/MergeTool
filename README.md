@@ -95,6 +95,8 @@ If you don't have a contact list yet, **Generate Contact Sheet…** creates a ne
 
 Click **Load Fields**. The tool opens the template read-only, connects it to the workbook, and reads the column names into every field dropdown. The status bar reports how many fields and records were found.
 
+For email merges, columns named `Email`, `Subject`, `CC`, `BCC` and `Attachment` are picked for you. Check them, and choose any that were left empty.
+
 Field loading must succeed before a merge can start.
 
 ### 3. Pick a merge type
@@ -116,10 +118,16 @@ Renders the template for each record as HTML and sends it through Outlook. Email
 | **Email Field** | Column holding the recipient address. Required. |
 | **Subject** | Column holding the subject line. Required. |
 | **CC Fields / BCC Fields** | Up to three columns each; non-empty values are joined with `;`. |
-| **Attach Fields** | Up to three columns holding per-recipient file paths. Paths that don't exist are skipped. |
+| **Attach Fields** | Up to three columns holding per-recipient file paths. If any file is missing, nothing is sent and MergeTool lists what it couldn't find. |
 | **Common Attach** | One file attached to every message. |
 
-The email body is the template merged for that record, exported by Word as *Filtered HTML*. Images from Word's `_files` folder are inlined as base64 data URIs so they survive after the temporary files are deleted.
+The email body is the template merged for that record, exported by Word as *Filtered HTML*. Pictures in the template are attached inline (`cid:`), so they show in Gmail and Outlook.
+
+Word shrinks large pictures into blurry JPGs. For a sharp result, resize a picture to the size it should appear (at 96 dpi) and save it as PNG before you insert it.
+
+**Before anything is sent**, MergeTool checks every record, then shows the sender, the subject, how many emails will go out and how many have attachments, and asks you to confirm.
+
+**Send log:** each merge writes `<data source> - send log <date time>.csv` beside the data source (or in Documents if it can't write there), with the time, address, subject and result of every email. If a run stops partway, use it to see who was already handed to Outlook, and run the rest from a workbook with only the remaining people.
 
 ### Document Merge
 
@@ -183,10 +191,10 @@ The tool tries four connection methods in order: Word's own auto-detection, `Mic
 The first row of the first worksheet must contain header names, and the sheet must contain at least one data row.
 
 **Outlook account dropdown only shows "(Default Account)"**
-Outlook isn't running or isn't configured. Start Outlook, then click **Refresh**.
+Outlook isn't running or isn't configured. Start Outlook, then click **Refresh**. If the account you chose is missing when the merge starts, MergeTool stops instead of sending from another one.
 
 **Emails sit in the Outbox**
-That's by design — messages are handed to Outlook, which sends them on its own schedule. Press Send/Receive in Outlook to flush the Outbox immediately.
+That's by design — messages are handed to Outlook, which sends them on its own schedule. Press Send/Receive in Outlook to flush the Outbox immediately. If the merge summary says emails are still waiting and the number doesn't go down, close Outlook and open it again. Don't run the merge again, or people will get the email twice.
 
 **Merge fields print literally instead of being replaced**
 The template's fields must be real Word merge fields, not typed text. Insert them from Word's *Mailings* ribbon.

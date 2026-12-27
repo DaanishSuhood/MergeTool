@@ -29,6 +29,10 @@ repos.
 - **Email Merge really sends.** `MergeToEmailDirect` hands each message to Outlook's Outbox. Test with a data
   source whose addresses are your own. `MergeToEmail`/`CreateOutlookDraft` (drafts only) exist but are not wired
   to the GUI.
+- `ConfirmEmailMerge` must run before `MergeToEmailDirect`: it stops on missing attachments and asks before sending.
+  A chosen account that is missing stops the merge; it must never fall back to the default account.
+- Don't poll Outlook during or after a send. Checking the Outbox every few seconds seemed to hold emails there, so
+  the end-of-run check looks at most twice, 30 seconds apart. Only read the item count: opening a waiting email can stop it.
 - The delay between sends (default 15 seconds) keeps mail servers from flagging the run as spam. Keep it.
 - The template is always opened read-only, so a merge can't change it.
 - Every merge closes its documents and quits Word, Excel and Outlook automation in a `finally` block. A new code
@@ -48,8 +52,8 @@ repos.
 - Per-record failures are counted, not fatal. The summary shows the first 10 errors. Cancel stops at the next
   record; a print job is one operation and can only be cancelled before it is sent.
 - PDF export is limited to the template's page count, or Word adds blank trailing pages.
-- The email body is the merged template saved as filtered HTML, with local images turned into base64 data URIs so
-  they still show once the temp files are deleted.
+- The email body is the merged template saved as filtered HTML, with local images attached inline (`cid:`), because
+  Gmail and Outlook do not show base64 data URIs.
 - Print merges every record into one document, then calls `PrintOut`: copies and collation belong to the print
   job, not the merge.
 - Settings live in `MergeTool_config.ini` beside the script/exe (git-ignored). Keep the key names stable, or users

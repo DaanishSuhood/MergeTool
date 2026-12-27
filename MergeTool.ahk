@@ -9,7 +9,7 @@
 ; below, publish.ps1 names the installer from it, and the update check compares
 ; it with the latest GitHub release. Keep it directly above the Let line.
 AppName := "MergeTool"
-AppVersion := "1.1.1"
+AppVersion := "1.2.0"
 ;@Ahk2Exe-Let U_version = %A_PriorLine~U)^(.+"){1}(.+)".*$~$2%
 ;@Ahk2Exe-SetVersion %U_version%
 
@@ -100,6 +100,7 @@ global WD_ALERTS_ALL := -1
 
 ; Outlook constants
 global OL_MAIL_ITEM := 0
+global OL_FOLDER_OUTBOX := 4
 global OL_BODY_FORMAT_PLAIN := 1
 global OL_BODY_FORMAT_HTML := 2
 global OL_BODY_FORMAT_RTF := 3
@@ -1390,6 +1391,9 @@ CreateOutlookDraft(toEmail, subject, body, options := {}) {
             mail.Body := body
         }
 
+        if options.HasProp("inlineImages")
+            AttachInlineImages(mail, options.inlineImages)
+
         ; Add attachments if provided (supports array of paths)
         if options.HasProp("attachmentPaths") && options.attachmentPaths.Length > 0 {
             for attachPath in options.attachmentPaths {
@@ -1414,9 +1418,11 @@ CreateOutlookDraft(toEmail, subject, body, options := {}) {
  * @param wordApp - Word Application COM object
  * @param templateDoc - Template document COM object
  * @param recordIndex - 1-based index of the record to merge
+ * @param inlineImages - Array that receives {path, cid} for each picture in the
+ *                       body; pass it to AttachInlineImages once the mail exists
  * @returns HTML string of the merged content
  */
-MergeRecordToHTML(wordApp, templateDoc, recordIndex) {
+MergeRecordToHTML(wordApp, templateDoc, recordIndex, inlineImages) {
     global WD_FORMAT_FILTERED_HTML, WD_DO_NOT_SAVE_CHANGES, WD_SEND_TO_NEW_DOCUMENT
 
     mergedDoc := ""
@@ -1454,16 +1460,17 @@ MergeRecordToHTML(wordApp, templateDoc, recordIndex) {
             FileDelete(tempFile)
         }
 
-        ; Clean up any associated files folder (Word creates _files folder for HTML)
+        ; Extract body content and process for email
         filesFolder := StrReplace(tempFile, ".html", "_files")
-        if DirExist(filesFolder) {
+        htmlContent := ProcessHTMLForEmail(htmlContent, filesFolder, inlineImages)
+
+        ; Word puts pictures in a _files folder. Keep it while the body uses them:
+        ; AttachInlineImages deletes it once Outlook has its own copies.
+        if DirExist(filesFolder) && inlineImages.Length = 0 {
             try {
                 DirDelete(filesFolder, true)
             }
         }
-
-        ; Extract body content and process for email
-        htmlContent := ProcessHTMLForEmail(htmlContent, filesFolder)
 
         return htmlContent
 
@@ -1486,9 +1493,10 @@ MergeRecordToHTML(wordApp, templateDoc, recordIndex) {
  * Extracts body content and handles embedded images
  * @param htmlContent - Full HTML document string
  * @param filesFolder - Path to associated _files folder (if exists)
+ * @param inlineImages - Array that receives {path, cid} for each local picture
  * @returns Processed HTML suitable for email body
  */
-ProcessHTMLForEmail(htmlContent, filesFolder) {
+ProcessHTMLForEmail(htmlContent, filesFolder, inlineImages) {
     ; Extract content between <body> tags, preserving all formatting
     if RegExMatch(htmlContent, "is)<body[^>]*>(.*?)</body>", &match) {
         bodyContent := match[1]
@@ -1497,11 +1505,15 @@ ProcessHTMLForEmail(htmlContent, filesFolder) {
         bodyContent := htmlContent
     }
 
-    ; Convert image references to embedded base64 if images exist in _files folder
-    ; This ensures images are displayed in emails even after temp files are deleted
+    ; Point each local picture at an attachment (cid:). Gmail and Outlook do not
+    ; show base64 data URIs, so the pictures have to travel as inline attachments.
     if DirExist(filesFolder) {
-        ; Find all image references in the HTML
-        bodyContent := RegExReplace(bodyContent, "i)src=[`"']([^`"']+)[`"']", ConvertImageToBase64.Bind(filesFolder))
+        pos := 1
+        while RegExMatch(bodyContent, "i)(<img\b[^>]*?\bsrc=)([`"'])([^`"']+)\2", &img, pos) {
+            tag := img[1] . '"' . InlineImageSource(filesFolder, img[3], inlineImages) . '"'
+            bodyContent := SubStr(bodyContent, 1, img.Pos - 1) . tag . SubStr(bodyContent, img.Pos + img.Len)
+            pos := img.Pos + StrLen(tag)
+        }
     }
 
     ; Remove any remaining Office-specific metadata or XML islands
@@ -1514,73 +1526,52 @@ ProcessHTMLForEmail(htmlContent, filesFolder) {
 }
 
 /**
- * Callback function to convert image src to base64 embedded data
- * @param match - RegExMatch object containing the image src
- * @returns Replacement string with base64 data URI
+ * Registers a local picture as an inline attachment
+ * @param filesFolder - The _files folder Word saved the pictures in
+ * @param src - The image src from the HTML ("<name>_files/image001.png")
+ * @param inlineImages - Array of {path, cid}; the picture is added if it is new
+ * @returns "cid:..." for a local picture, or src unchanged for anything else
  */
-ConvertImageToBase64(filesFolder, match) {
-    imagePath := match[1]
+InlineImageSource(filesFolder, src, inlineImages) {
+    if RegExMatch(src, "i)^(https?:|data:|cid:)")
+        return src
 
-    ; Check if this is a local file reference (not already a data URI or external URL)
-    if !RegExMatch(imagePath, "i)^(https?:|data:)") {
-        ; Construct full path to the image file
-        fullPath := filesFolder "\" imagePath
+    ; src includes the _files folder itself, so only its file name is used
+    SplitPath(StrReplace(src, "/", "\"), &fileName)
+    fullPath := filesFolder "\" fileName
+    if !FileExist(fullPath)
+        return src
 
-        if FileExist(fullPath) {
-            try {
-                ; Read image file as binary
-                imageData := FileRead(fullPath, "RAW")
-
-                ; Determine MIME type from extension
-                if RegExMatch(imagePath, "i)\.(png)$")
-                    mimeType := "image/png"
-                else if RegExMatch(imagePath, "i)\.(jpe?g)$")
-                    mimeType := "image/jpeg"
-                else if RegExMatch(imagePath, "i)\.(gif)$")
-                    mimeType := "image/gif"
-                else if RegExMatch(imagePath, "i)\.(bmp)$")
-                    mimeType := "image/bmp"
-                else
-                    mimeType := "image/png"  ; Default
-
-                ; Convert to base64
-                base64Data := Base64Encode(imageData)
-
-                ; Return data URI
-                return 'src="data:' mimeType ';base64,' base64Data '"'
-            }
-        }
+    cid := fileName "@mergetool"
+    for image in inlineImages {
+        if image.cid = cid
+            return "cid:" cid
     }
-
-    ; If conversion failed or not applicable, return original
-    return match[0]
+    inlineImages.Push({path: fullPath, cid: cid})
+    return "cid:" cid
 }
 
 /**
- * Encodes binary data to base64 string
- * @param data - Binary data to encode
- * @returns Base64 encoded string
+ * Attaches the body's pictures to a mail and deletes their temporary folder
+ * @param mail - Outlook MailItem whose HTMLBody uses the cid: references
+ * @param inlineImages - Array filled by MergeRecordToHTML
  */
-Base64Encode(data) {
-    ; Get data size
-    dataSize := data.Size
+AttachInlineImages(mail, inlineImages) {
+    static PR_ATTACH_CONTENT_ID := "http://schemas.microsoft.com/mapi/proptag/0x3712001F"
 
-    ; Calculate required buffer size for base64 (4/3 of original, rounded up)
-    base64Size := Ceil(dataSize * 4 / 3) + 4
+    if inlineImages.Length = 0
+        return
 
-    ; Create buffer for base64 output
-    base64Buffer := Buffer(base64Size)
-
-    ; Use Windows API to convert to base64
-    DllCall("Crypt32\CryptBinaryToStringA",
-        "Ptr", data.Ptr,
-        "UInt", dataSize,
-        "UInt", 0x40000001,  ; CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF
-        "Ptr", base64Buffer.Ptr,
-        "UInt*", &base64Size)
-
-    ; Convert buffer to string
-    return StrGet(base64Buffer.Ptr, base64Size, "CP0")
+    SplitPath(inlineImages[1].path, , &filesFolder)
+    try {
+        for image in inlineImages {
+            attachment := mail.Attachments.Add(image.path)
+            attachment.PropertyAccessor.SetProperty(PR_ATTACH_CONTENT_ID, image.cid)
+        }
+    } finally {
+        ; Outlook has copied the files by now
+        try DirDelete(filesFolder, true)
+    }
 }
 
 /**
@@ -1792,14 +1783,16 @@ MergeToEmail(session, options) {
             }
 
             ; Email body is always the merged template HTML
-            body := MergeRecordToHTML(session.wordApp, session.doc, recordIndex)
+            inlineImages := []
+            body := MergeRecordToHTML(session.wordApp, session.doc, recordIndex, inlineImages)
 
             ; Prepare draft options
             draftOptions := {
                 cc: ccValue,
                 bcc: bccValue,
                 bodyFormat: "html",
-                attachmentPaths: attachmentPaths
+                attachmentPaths: attachmentPaths,
+                inlineImages: inlineImages
             }
 
             ; Create the Outlook draft
@@ -1826,11 +1819,12 @@ MergeToEmail(session, options) {
  * @returns Object with success count, failure count, and errors array
  */
 MergeToEmailDirect(session, options) {
-    global IsProcessing, OL_MAIL_ITEM
+    global IsProcessing, OL_MAIL_ITEM, OL_FOLDER_OUTBOX
 
     results := {
         success: 0,
         failed: 0,
+        waiting: 0,
         errors: []
     }
 
@@ -1848,31 +1842,25 @@ MergeToEmailDirect(session, options) {
         throw Error("Failed to connect to Outlook: " . err.Message)
     }
 
-    ; Find the selected send-from account (if not default)
+    ; Find the selected send-from account (if not default). Stop if it is missing:
+    ; sending from another account instead can't be undone.
+    namespace := outlook.GetNamespace("MAPI")
     sendFromAccount := ""
-    if options.HasProp("sendFromAccount") && options.sendFromAccount != "(Default Account)" && options.sendFromAccount != "" {
-        try {
-            namespace := outlook.GetNamespace("MAPI")
-            accountCount := namespace.Accounts.Count
+    if options.sendFromAccount != "(Default Account)" && options.sendFromAccount != "" {
+        ; Extract just the email address (format: "email@example.com (Display Name)")
+        selectedAccountEmail := options.sendFromAccount
+        if InStr(selectedAccountEmail, " (")
+            selectedAccountEmail := SubStr(selectedAccountEmail, 1, InStr(selectedAccountEmail, " (") - 1)
 
-            ; Extract just the email address from the dropdown selection (format: "email@example.com (Display Name)")
-            selectedAccountEmail := options.sendFromAccount
-            if InStr(selectedAccountEmail, " (") {
-                selectedAccountEmail := SubStr(selectedAccountEmail, 1, InStr(selectedAccountEmail, " (") - 1)
+        Loop namespace.Accounts.Count {
+            account := namespace.Accounts.Item(A_Index)
+            if (account.SmtpAddress = selectedAccountEmail) {
+                sendFromAccount := account
+                break
             }
-
-            ; Find matching account
-            Loop accountCount {
-                account := namespace.Accounts.Item(A_Index)
-                if (account.SmtpAddress = selectedAccountEmail) {
-                    sendFromAccount := account
-                    break
-                }
-            }
-        } catch as err {
-            ; If we can't find the account, continue with default
-            results.errors.Push("Warning: Could not set send-from account, using default: " . err.Message)
         }
+        if sendFromAccount = ""
+            throw Error("Outlook has no account " . selectedAccountEmail . ". Nothing was sent.")
     }
 
     UpdateStatus("Sending " . totalRecords . " emails...", "processing", 0)
@@ -1886,6 +1874,7 @@ MergeToEmailDirect(session, options) {
         }
 
         recordIndex := A_Index
+        toEmail := "", subject := ""
 
         try {
             ; Set the active record to read field values
@@ -1900,7 +1889,6 @@ MergeToEmailDirect(session, options) {
             }
 
             ; Get subject from field
-            subject := ""
             if options.HasProp("subjectField") && options.subjectField != "" {
                 subject := GetFieldValue(session.doc, options.subjectField)
             }
@@ -1993,7 +1981,8 @@ MergeToEmailDirect(session, options) {
             }
 
             ; Email body is the merged template HTML
-            body := MergeRecordToHTML(session.wordApp, session.doc, recordIndex)
+            inlineImages := []
+            body := MergeRecordToHTML(session.wordApp, session.doc, recordIndex, inlineImages)
 
             ; Create and send the email
             mail := outlook.CreateItem(OL_MAIL_ITEM)
@@ -2006,12 +1995,13 @@ MergeToEmailDirect(session, options) {
                 mail.BCC := bccValue
 
             mail.HTMLBody := body
+            AttachInlineImages(mail, inlineImages)
 
             ; Add attachments
             for attachPath in attachmentPaths {
-                if attachPath != "" && FileExist(attachPath) {
-                    mail.Attachments.Add(attachPath)
-                }
+                if !FileExist(attachPath)
+                    throw Error("Attachment not found: " . attachPath)
+                mail.Attachments.Add(attachPath)
             }
 
             ; Set the send-from account if specified
@@ -2023,6 +2013,7 @@ MergeToEmailDirect(session, options) {
             mail.Send()
 
             results.success++
+            WriteSendLog(options.logPath, recordIndex, toEmail, subject, "Handed to Outlook")
 
             ; Delay between sends to avoid triggering spam/rate-limit blocks
             Sleep(Round(options.delaySeconds * 1000))
@@ -2030,10 +2021,136 @@ MergeToEmailDirect(session, options) {
         } catch as err {
             results.failed++
             results.errors.Push("Record " . recordIndex . ": " . err.Message)
+            WriteSendLog(options.logPath, recordIndex, toEmail, subject, "Failed", err.Message)
         }
     }
 
+    ; Outlook can stop sending while MergeTool keeps filling the Outbox. Give it one
+    ; pause to catch up, then report what is left.
+    try {
+        store := sendFromAccount != "" ? sendFromAccount.DeliveryStore : namespace.DefaultStore
+        outbox := store.GetDefaultFolder(OL_FOLDER_OUTBOX)
+        if outbox.Items.Count > 0 {
+            UpdateStatus("Waiting for Outlook to finish sending...", "processing", 100)
+            Sleep(30000)
+        }
+        results.waiting := outbox.Items.Count
+    }
+
     return results
+}
+
+/**
+ * Checks every record before an email merge, then asks the user to confirm it
+ * @param session - Word session object from InitializeWordSession
+ * @param options - The options passed to MergeToEmailDirect
+ * @returns true to send, false to stop
+ */
+ConfirmEmailMerge(session, options) {
+    UpdateStatus("Checking recipients...", "processing", 20)
+
+    noAddress := 0, withAttachment := 0
+    subjects := Map(), firstSubject := ""
+    missing := []
+
+    Loop session.recordCount {
+        recordIndex := A_Index
+        SetActiveRecord(session.doc, recordIndex)
+
+        if Trim(GetFieldValue(session.doc, options.emailField)) = "" {
+            noAddress++
+            continue
+        }
+
+        subject := GetFieldValue(session.doc, options.subjectField)
+        if subjects.Count = 0
+            firstSubject := subject
+        subjects[subject] := true
+
+        hasFile := options.commonAttachment != ""
+        for column in [options.attachField1, options.attachField2, options.attachField3] {
+            if column = "" || column = "(None)"
+                continue
+            path := GetFieldValue(session.doc, column)
+            if path = ""
+                continue
+            hasFile := true
+            if !FileExist(path)
+                missing.Push("Record " . recordIndex . ": " . path)
+        }
+        if hasFile
+            withAttachment++
+    }
+
+    if missing.Length > 0 {
+        text := "Nothing was sent. These attachments were not found:`n`n"
+        Loop Min(10, missing.Length)
+            text .= missing[A_Index] . "`n"
+        if missing.Length > 10
+            text .= "... and " . (missing.Length - 10) . " more"
+        MsgBox(text, "Attachments Not Found", "Icon!")
+        return false
+    }
+
+    toSend := session.recordCount - noAddress
+    if toSend = 0 {
+        MsgBox("No record has an email address in the " . options.emailField . " column.", "Nothing to Send", "Icon!")
+        return false
+    }
+
+    text := "Send " . toSend . (toSend = 1 ? " email" : " emails") . " now? This can't be undone.`n`n"
+        . "From: " . options.sendFromAccount . "`n"
+        . "To: the " . options.emailField . " column`n"
+        . "Subject: " . (firstSubject = "" ? "(empty)" : firstSubject)
+        . (subjects.Count > 1 ? " (and " . (subjects.Count - 1) . " other subjects)" : "") . "`n"
+    for label, columns in Map("CC", [options.ccField, options.ccField2, options.ccField3]
+        , "BCC", [options.bccField, options.bccField2, options.bccField3]) {
+        used := []
+        for column in columns {
+            if column != "" && column != "(None)"
+                used.Push(column)
+        }
+        if used.Length > 0
+            text .= label . ": the " . JoinArray(used, ", ") . (used.Length = 1 ? " column`n" : " columns`n")
+    }
+    text .= "With an attachment: " . withAttachment . " of " . toSend . "`n"
+        . "Time: at least " . Max(1, Ceil(toSend * options.delaySeconds / 60)) . " min"
+    if noAddress > 0
+        text .= "`n`n" . noAddress . " without an email address will be counted as failed."
+
+    ; No is the default button, so a stray Enter doesn't send
+    return MsgBox(text, "Confirm Email Merge", "YesNo Icon! Default2") = "Yes"
+}
+
+/**
+ * Creates the CSV that records every email of a merge, beside the data source
+ * (or in Documents when that folder can't be written to)
+ * @param dataSourcePath - Full path to the Excel file
+ * @returns Full path of the log
+ */
+CreateSendLog(dataSourcePath) {
+    SplitPath(dataSourcePath, , &folder, , &name)
+    fileName := name . " - send log " . FormatTime(, "yyyy-MM-dd HHmmss") . ".csv"
+
+    for target in [folder, A_MyDocuments] {
+        path := target . "\" . fileName
+        try {
+            FileAppend("Time,Record,To,Subject,Result,Error`r`n", path, "UTF-8")
+            return path
+        }
+    }
+    throw Error("Could not create the send log. Nothing was sent.")
+}
+
+/**
+ * Adds one email to the send log. A log that can't be written (open in Excel, for
+ * example) must not turn a sent email into a failed one, so errors are ignored.
+ */
+WriteSendLog(path, recordIndex, toEmail, subject, result, error := "") {
+    line := ""
+    for value in [FormatTime(, "yyyy-MM-dd HH:mm:ss"), recordIndex, toEmail, subject, result, error]
+        line .= (A_Index > 1 ? "," : "") . '"' . StrReplace(value, '"', '""') . '"'
+    try FileAppend(line . "`r`n", path, "UTF-8")
 }
 
 ; ========================================
@@ -2246,6 +2363,32 @@ PopulateFieldDropdowns() {
     }
     if FieldNames.Length > 0
         FilenameFieldDropdown.Choose(1)
+
+    ; Pick the email columns by name. Email and Subject are left empty when there is
+    ; no match, so ValidateInputs asks for them instead of using the wrong column.
+    EmailFieldDropdown.Choose(FindField(["Email", "E-mail", "Email Address", "E-mail Address"]))
+    SubjectFieldDropdown.Choose(FindField(["Subject", "Email Subject"]))
+    ; These lists start with "(None)", which is item 1
+    CCFieldDropdown.Choose(FindField(["CC"]) + 1)
+    BCCFieldDropdown.Choose(FindField(["BCC"]) + 1)
+    AttachmentField1DD.Choose(FindField(["Attachment", "Attachments"]) + 1)
+}
+
+/**
+ * Finds the first data column with one of the given names, ignoring case
+ * @param names - Array of column names, best match first
+ * @returns 1-based position in FieldNames, or 0 when there is no match
+ */
+FindField(names) {
+    global FieldNames
+
+    for name in names {
+        for index, field in FieldNames {
+            if Trim(field) = name
+                return index
+        }
+    }
+    return 0
 }
 
 ; ========================================
@@ -2459,6 +2602,13 @@ StartMerge(*) {
                     delaySeconds: Number(DelaySecondsEdit.Value)
                 }
 
+                ; Nothing is sent until the list has been checked and confirmed
+                if !ConfirmEmailMerge(session, options) {
+                    UpdateStatus("Email merge cancelled - nothing was sent", "normal", 0)
+                    return
+                }
+                options.logPath := CreateSendLog(SelectedDataSourcePath)
+
                 ; Send directly to Outbox
                 results := MergeToEmailDirect(session, options)
 
@@ -2470,7 +2620,14 @@ StartMerge(*) {
                 summaryMsg := "Email Merge Complete`n`n"
                     . "Successfully sent: " . results.success . " emails`n"
                     . "Failed: " . results.failed . " emails`n`n"
-                    . "Emails have been placed in your Outlook Outbox."
+                    . "Emails have been placed in your Outlook Outbox.`n"
+                    . "Send log: " . options.logPath
+
+                if results.waiting > 0 {
+                    summaryMsg .= "`n`n" . results.waiting . " still waiting in the Outbox. Leave Outlook open. "
+                        . "If that number doesn't go down, close Outlook and open it again. "
+                        . "Don't run the merge again, or people will get the email twice."
+                }
 
                 if results.errors.Length > 0 {
                     summaryMsg .= "`n`nErrors:`n"
@@ -2481,7 +2638,7 @@ StartMerge(*) {
                         summaryMsg .= "... and " . (results.errors.Length - 10) . " more errors"
                 }
 
-                MsgBox(summaryMsg, "Email Merge Complete", results.failed > 0 ? "Icon!" : "Iconi")
+                MsgBox(summaryMsg, "Email Merge Complete", results.failed > 0 || results.waiting > 0 ? "Icon!" : "Iconi")
 
             case "print":
                 ; Build options for print merge
@@ -2552,7 +2709,9 @@ CancelMerge(*) {
     if IsProcessing {
         IsProcessing := false
         UpdateStatus("Merge cancelled by user", "error", 0)
-        SetControlsEnabled(true)
+        ; The merge is still finishing its current record. StartMerge turns the
+        ; controls back on when it ends, so a second merge can't start alongside it.
+        CancelBtn.Enabled := false
     }
 }
 
